@@ -435,6 +435,47 @@ def test_confession_text_size_is_picked_and_remembered(page: Page, live_server: 
     expect(smaller).to_be_focused()
 
 
+def test_confession_keeps_the_screen_on(page: Page, live_server: LiveServer) -> None:
+    """The confession page holds a screen wake lock, and takes another each time it comes back into view, since the
+    browser releases the lock whenever the page is hidden. The locks are the browser's own, recorded as the page asks
+    for them; the page is hidden and shown through document.hidden, as a headless browser never hides it."""
+    page.context.grant_permissions(["screen-wake-lock"])
+    page.add_init_script("""
+        window.wakeLocks = [];
+        // On the prototype, since WebKit may hand out a new navigator.wakeLock object without what was set on the last.
+        const request = WakeLock.prototype.request;
+        WakeLock.prototype.request = function (type) {
+            window.wakeLocks.push(request.call(this, type));
+            return window.wakeLocks.at(-1);
+        };
+    """)
+    held = """async () => (await Promise.all(window.wakeLocks)).map(
+        (lock) => lock.type + (lock.released ? " released" : ""),
+    )"""
+
+    def set_hidden(*, hidden: bool) -> None:
+        page.evaluate(
+            """(hidden) => {
+                Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+                document.dispatchEvent(new Event("visibilitychange"));
+            }""",
+            hidden,
+        )
+
+    sign_up(page, live_server)
+    skip_last_confession_question(page)
+    page.goto(f"{live_server.url}/prepare/")
+    page.click("[data-ready]")
+    page.wait_for_url(f"{live_server.url}/confession/")
+    assert page.evaluate(held) == ["screen"]
+
+    set_hidden(hidden=True)
+    assert page.evaluate(held) == ["screen"]
+
+    set_hidden(hidden=False)
+    assert page.evaluate(held) == ["screen", "screen"]
+
+
 def test_the_password_never_leaves_the_browser(page: Page, live_server: LiveServer) -> None:
     """Signup, login, a password change and deleting the account post derived keys only: no request carries either
     password."""
